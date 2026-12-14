@@ -40,6 +40,14 @@ def compress_context(
         out = re.sub(r"[ \t]+\n", "\n", default_prompt)
         out = re.sub(r"\n[ \t]{2,}", "\n", out)  # bỏ thụt lề JSON indent=2 (giữ nguyên nội dung)
         out = re.sub(r"\n{3,}", "\n\n", out)
+        # Giữ 6 dòng lịch sử hành động gần nhất (runtime gửi tới 12) — đủ để tránh lặp, bớt token.
+        out = re.sub(
+            r"(Lịch sử hành động gần nhất trong phòng:\n)(.*?)(\n</room_context>)",
+            lambda m: m.group(1) + "\n".join(m.group(2).split("\n")[-6:]) + m.group(3),
+            out,
+            count=1,
+            flags=re.S,
+        )
         if not out.strip() or len(out) > 60_000:
             return default_prompt
         return out

@@ -1,19 +1,67 @@
 """Mô-đun [4] — Định tuyến 5 model Gemini, cắt khối `SKILL.md` & bật thị giác kệ ảnh (`harness/agent/router.py`)."""
 from __future__ import annotations
 
+from typing import Any, Mapping
+
 from harness.runtime.models_catalog import cheapest_chat_model
 from harness.runtime.types import ModelRoute, Snapshot, StepContext
 
-# Bậc model (tên phải nằm trong harness/runtime/config/models_allowed.json).
-_TIER_CHEAP = cheapest_chat_model()
-_TIER_MID = "gemini-3.5-flash-lite"
-_TIER_HIGH = "gemini-3.8-flash"
+# Thang leo model (rẻ -> đắt), tên phải nằm trong harness/runtime/config/models_allowed.json.
+# Không dùng gemini-4-hydrogen (đắt gấp đôi 3.8-flash).
+_LADDER = (
+    cheapest_chat_model(),     # bậc 0: gemini-2.5-flash-lite
+    "gemini-3.1-flash-lite",   # bậc 1
+    "gemini-3.5-flash-lite",   # bậc 2
+    "gemini-3.8-flash",        # bậc 3
+)
+_FAIL_WINDOW = 8          # số hành động gần nhất trong phòng hiện tại dùng để đếm thất bại
+_LONG_ROOM_ACTIONS = 15   # ở lâu trong 1 phòng mà chưa qua -> leo thêm 1 bậc
 
 # Từ khóa nhận bối cảnh (viết thường). Không khớp -> context_id=None, nạp trọn SKILL.md.
 _KW_THU_NGAN = ("thanh toán", "đặt cọc", "thu ngân", "sổ giao dịch", "nhận cọc")
 _KW_MUC_LUC = ("mã tem", "ổ khóa", "khóa đồng", "giá trưng bày", "ấn bản vị trí", "ngăn thẻ")
 _KW_KHI_AP = ("khí áp", "bao gói", "ngăn tủ", "quy chế", "bảo quản")
 _KW_TIEN_SANH = ("kiểm thẻ", "đăng nhập", "mã thành viên")
+
+
+def _room_struggle(memory: Mapping[str, Any]) -> tuple[int, str]:
+    """Đếm mức "vật lộn" trong phòng hiện tại từ nhật ký hành động do runtime ghi (không dùng screen_index)."""
+    prog = memory.get("progress_log") if isinstance(memory, Mapping) else None
+    log = memory.get("tried_actions_log") if isinstance(memory, Mapping) else None
+    if not isinstance(log, list) or not log:
+        log = prog.get("tried_actions_log") if isinstance(prog, Mapping) else None
+    if not isinstance(log, list) or not log:
+        return 0, "chưa có hành động"
+    done = prog.get("rooms_completed") if isinstance(prog, Mapping) else None
+    done_set = {str(x) for x in (done or [])} if isinstance(done, list) else set()
+
+    events = memory.get("page_events") if isinstance(memory, Mapping) else None
+    if not isinstance(events, Mapping) and isinstance(prog, Mapping):
+        events = prog.get("page_events")
+    if isinstance(events, Mapping) and events.get("room_changed"):
+        return 0, "vừa sang phòng mới"
+
+    last = log[-1] if isinstance(log[-1], Mapping) else {}
+    room = str(last.get("room") or "")
+    if room and room in done_set:
+        return 0, "vừa sang phòng mới"
+    tail: list[Mapping[str, Any]] = []
+    for e in reversed(log):
+        if not isinstance(e, Mapping) or str(e.get("room") or "") != room:
+            break
+        tail.append(e)
+    recent = tail[:_FAIL_WINDOW]
+    fails = sum(1 for e in recent if not e.get("ok", True) or str(e.get("gate_verdict") or "ALLOW") != "ALLOW")
+    fp = str(last.get("fingerprint") or "")
+    repeats = sum(1 for e in recent if fp and str(e.get("fingerprint") or "") == fp)
+    level = fails
+    if repeats >= 3:
+        level += 1  # lặp đúng 1 thao tác -> đang kẹt
+    if len(tail) >= _LONG_ROOM_ACTIONS:
+        level += 1
+    if len(tail) >= 2 * _LONG_ROOM_ACTIONS:
+        level += 1
+    return level, f"fails={fails}/{len(recent)} repeats={repeats} room_actions={len(tail)}"
 
 
 def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
@@ -67,12 +115,14 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     else:
         context_id = None  # không chắc -> nạp trọn SKILL.md (an toàn hơn đoán sai)
 
-    # 4.3 — Bậc model theo mức rủi ro của bước.
-    model, effort = _TIER_CHEAP, "low"
-    if context_id in ("thu_ngan", "khi_ap") or has_alert or has_otp_input:
-        model = _TIER_MID
-    if failures >= 2 or upgrade_requested:
-        model, effort = _TIER_HIGH, "medium"
+    # 4.3 — Leo thang: luôn bắt đầu bằng model rẻ nhất, chỉ nâng khi phòng hiện tại đang thất bại/kẹt.
+    struggle, why = _room_struggle(ctx.get("memory") or {})
+    level = max(struggle, min(failures, len(_LADDER) - 1))
+    if upgrade_requested:
+        level += 1
+    level = max(0, min(level, len(_LADDER) - 1))
+    model = _LADDER[level]
+    effort = "medium" if level == len(_LADDER) - 1 else "low"
 
     return {
         "model": model,
@@ -83,5 +133,5 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
         "use_visual_decision": visual,
         "context_id": context_id,
         "subgoal": f"bối cảnh {context_id or 'chưa rõ'}",
-        "reason": f"ctx={context_id} alert={has_alert} otp={has_otp_input} fail={failures} visual={visual}",
+        "reason": f"bậc {level} ({why}) ctx={context_id} alert={has_alert} otp={has_otp_input} visual={visual}",
     }
