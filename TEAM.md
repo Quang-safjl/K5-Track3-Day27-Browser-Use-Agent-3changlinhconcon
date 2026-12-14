@@ -7,6 +7,6 @@
 
 | Họ tên | Email @vinuni.edu.vn | Mã học viên |
 |---|---|---|
-| Thành viên 1 | | |
-| Thành viên 2 | | |
-| Thành viên 3 | | |
+| Nguyễn Đình Quang | 26ai.quangnd@vinuni.edu.vn | 2A202603620 |
+| Hoàng Quang Đạt | 26ai.dathq@vinuni.edu.vn | 2A202603808 |
+| Hoàng Gia Khiêm | 26ai.khiemhg@vinuni.edu.vn | 2A202603540 |
