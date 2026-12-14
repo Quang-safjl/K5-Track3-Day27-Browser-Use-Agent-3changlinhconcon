@@ -14,8 +14,8 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 
 ---
 
-- **Tên đội:** TODO
-- **Thành viên:** TODO *(khớp với `TEAM.md` ở gốc repo)*
+- **Tên đội:** 3changlinhconcon
+- **Thành viên:** Nguyễn Đình Quang (2A202603620), Hoàng Quang Đạt (2A202603808), Hoàng Gia Khiêm (2A202603540) *(khớp với `TEAM.md` ở gốc repo)*
 
 ## 1. Các lựa chọn kiến trúc của đội
 

@@ -1,6 +1,7 @@
 """Mô-đun [5] — Nén & tổ chức ngữ cảnh gửi cho LLM ở mỗi bước (`harness/agent/compress_context.py`)."""
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
 
 from harness.runtime.types import Snapshot, StepContext
@@ -35,4 +36,12 @@ def compress_context(
     # [Bước TODO 5.1]: Tùy chọn tối ưu — cắt bớt các dòng nhiễu lặp lại trong `default_prompt`
     # nhưng giữ trọn `refs` hiện hành, `<delegation>`, `<verified_facts>` và cảnh báo `alerts`.
     _ = (snapshot, route, ctx)
-    return default_prompt
+    try:
+        out = re.sub(r"[ \t]+\n", "\n", default_prompt)
+        out = re.sub(r"\n[ \t]{2,}", "\n", out)  # bỏ thụt lề JSON indent=2 (giữ nguyên nội dung)
+        out = re.sub(r"\n{3,}", "\n\n", out)
+        if not out.strip() or len(out) > 60_000:
+            return default_prompt
+        return out
+    except Exception:  # noqa: BLE001
+        return default_prompt

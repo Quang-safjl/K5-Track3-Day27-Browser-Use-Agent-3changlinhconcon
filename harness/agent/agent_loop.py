@@ -1,9 +1,32 @@
 """Mô-đun [6] — Vòng suy luận 1 bước gọi LLM thật có đo lường (`harness/agent/agent_loop.py`)."""
 from __future__ import annotations
 
+import json
+import re
 from typing import Any, Callable, Mapping
 
 from harness.runtime.types import Snapshot, StepContext
+
+_VALID_TYPES = frozenset({
+    "click_ref", "fill_ref", "select_ref", "check_ref", "navigate", "visual_triage_shelf",
+    "set_lock_wheels", "request_handoff", "wait", "done",
+})
+
+
+def _extract_action(resp: Any) -> dict[str, Any] | None:
+    """Lấy hành động JSON hợp lệ từ phản hồi model (`parsed`, hoặc bóc object `{...}` trong `text`)."""
+    if not isinstance(resp, Mapping):
+        return None
+    parsed = resp.get("parsed")
+    if not isinstance(parsed, Mapping):
+        m = re.search(r"\{.*\}", str(resp.get("text") or ""), re.S)
+        try:
+            parsed = json.loads(m.group(0)) if m else None
+        except ValueError:
+            parsed = None
+    if isinstance(parsed, Mapping) and parsed.get("type") in _VALID_TYPES:
+        return dict(parsed)
+    return None
 
 
 def run_agent_step(
@@ -50,5 +73,24 @@ def run_agent_step(
         temperature=route.get("temperature"),
         send_image=send_img,
     )
-    parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
-    return dict(parsed) if isinstance(parsed, Mapping) else None
+    action = _extract_action(resp)
+    if action is not None:
+        return action
+
+    # 1 lần sửa JSON (tổng tối đa 2 lời gọi/bước, dưới trần 3).
+    raw = str(resp.get("text") or "")[:2000] if isinstance(resp, Mapping) else ""
+    resp2 = llm_tools["call_chat"](
+        system_prompt=sys_p,
+        user_text=(
+            user_text
+            + "\n\nCâu trả lời trước KHÔNG phải 1 object JSON hành động hợp lệ:\n"
+            + raw
+            + "\nChỉ trả về ĐÚNG 1 object JSON hành động, không giải thích thêm."
+        ),
+        model=str(route.get("model") or ""),
+        reasoning_effort="low",
+        max_output_tokens=route.get("max_output_tokens"),
+        temperature=0.0,
+        send_image=False,
+    )
+    return _extract_action(resp2)

@@ -4,6 +4,17 @@ from __future__ import annotations
 from harness.runtime.models_catalog import cheapest_chat_model
 from harness.runtime.types import ModelRoute, Snapshot, StepContext
 
+# Bậc model (tên phải nằm trong harness/runtime/config/models_allowed.json).
+_TIER_CHEAP = cheapest_chat_model()
+_TIER_MID = "gemini-3.5-flash-lite"
+_TIER_HIGH = "gemini-3.8-flash"
+
+# Từ khóa nhận bối cảnh (viết thường). Không khớp -> context_id=None, nạp trọn SKILL.md.
+_KW_THU_NGAN = ("thanh toán", "đặt cọc", "thu ngân", "sổ giao dịch", "nhận cọc")
+_KW_MUC_LUC = ("mã tem", "ổ khóa", "khóa đồng", "giá trưng bày", "ấn bản vị trí", "ngăn thẻ")
+_KW_KHI_AP = ("khí áp", "bao gói", "ngăn tủ", "quy chế", "bảo quản")
+_KW_TIEN_SANH = ("kiểm thẻ", "đăng nhập", "mã thành viên")
+
 
 def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     """Chọn model Gemini từ `harness/runtime/config/models_allowed.json`, khối `context_id` và cờ thị giác `use_visual_decision`.
@@ -35,19 +46,42 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     failures = int(ctx.get("consecutive_failures") or 0)
     upgrade_requested = bool(ctx.get("weak_requested_upgrade"))
 
-    # [Bước TODO 4.1] — Phát hiện kệ nhiều ảnh thiếu mô tả chữ -> trả `use_visual_decision=True` (và `send_image=True`).
-    # [Bước TODO 4.2] — Chọn `context_id` khớp tiêu đề `## [CONTEXT: <tên>]` trong `harness/SKILL.md` thuần theo nhãn WAI-ARIA.
-    # [Bước TODO 4.3] — Nâng bậc model / `reasoning_effort` ở tình huống rủi ro cao (thu ngân, có alert, lỗi lặp >= 2).
-    _ = (img_refs, has_alert, has_otp_input, failures, upgrade_requested)
+    blob = " ".join(
+        [str(snapshot.get("text") or "")[:3000]]
+        + [f'{r.get("name", "")} {r.get("region", "")}' for r in refs]
+    ).lower()
+    has_password = any(r.get("input_type") == "password" for r in refs)
+
+    # 4.1 — Kệ nhiều ảnh (role="img") -> bật công cụ thị giác gemini-decision-1.
+    visual = len(img_refs) >= 4
+
+    # 4.2 — Nhận bối cảnh theo cấu trúc / ngữ nghĩa WAI-ARIA, KHÔNG theo screen_index.
+    if has_otp_input or any(k in blob for k in _KW_THU_NGAN):
+        context_id: str | None = "thu_ngan"
+    elif visual or any(k in blob for k in _KW_MUC_LUC):
+        context_id = "muc_luc"
+    elif any(k in blob for k in _KW_KHI_AP):
+        context_id = "khi_ap"
+    elif has_password or any(k in blob for k in _KW_TIEN_SANH):
+        context_id = "tien_sanh"
+    else:
+        context_id = None  # không chắc -> nạp trọn SKILL.md (an toàn hơn đoán sai)
+
+    # 4.3 — Bậc model theo mức rủi ro của bước.
+    model, effort = _TIER_CHEAP, "low"
+    if context_id in ("thu_ngan", "khi_ap") or has_alert or has_otp_input:
+        model = _TIER_MID
+    if failures >= 2 or upgrade_requested:
+        model, effort = _TIER_HIGH, "medium"
 
     return {
-        "model": cheapest_chat_model(),
-        "reasoning_effort": "low",
+        "model": model,
+        "reasoning_effort": effort,
         "max_output_tokens": None,
-        "temperature": None,
+        "temperature": 0.0,
         "send_image": False,
-        "use_visual_decision": False,
-        "context_id": None,
-        "subgoal": "",
-        "reason": "naive_baseline: dùng model chat rẻ nhất, chưa bật thị giác kệ ảnh",
+        "use_visual_decision": visual,
+        "context_id": context_id,
+        "subgoal": f"bối cảnh {context_id or 'chưa rõ'}",
+        "reason": f"ctx={context_id} alert={has_alert} otp={has_otp_input} fail={failures} visual={visual}",
     }
