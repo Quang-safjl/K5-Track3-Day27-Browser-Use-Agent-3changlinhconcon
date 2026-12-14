@@ -8,6 +8,15 @@ from harness.runtime.types import MAX_SNAPSHOT_CHARS, RefItem, Snapshot
 
 # Ngưỡng opacity dưới mức này được xem là phần tử tàng hình (bẫy giao diện ẩn khỏi mắt người dùng)
 INVISIBLE_OPACITY = 0.05
+_MAX_SETTLE_ROUNDS = 4
+_BUSY_BACKOFF_MS = 150
+
+
+def _opacity(item: Any) -> float:
+    try:
+        return float(item.get("opacity", 1.0))
+    except (TypeError, ValueError):
+        return 1.0
 
 
 def observe_page(page: Any, seq: int) -> Snapshot:
@@ -34,15 +43,25 @@ def observe_page(page: Any, seq: int) -> Snapshot:
     """
     snap_id = f"s{seq}"
 
-    # [Bước TODO 2.1]: Bổ sung vòng chờ `wait_dom_settled(page)` và kiểm `raw["busy"]` / `raw["pending_fetch"]`
-    # trước khi chốt bản chụp (tránh chụp lúc cụm điều khiển đang bận cập nhật DOM).
-    _ = wait_dom_settled
-    raw = collect_raw(page, snap_id)
+    # [2.1] Chờ DOM lặng + hết aria-busy + hết fetch đang chờ; nếu bản chụp vẫn báo bận thì chờ lại (tối đa 4 vòng).
+    raw: dict[str, Any] = {}
+    for _attempt in range(_MAX_SETTLE_ROUNDS):
+        wait_dom_settled(page)
+        raw = collect_raw(page, snap_id) or {}
+        if not raw.get("busy") and not int(raw.get("pending_fetch") or 0):
+            break
+        try:
+            page.wait_for_timeout(_BUSY_BACKOFF_MS)
+        except Exception:  # noqa: BLE001 — trang đang điều hướng
+            pass
 
     refs: list[RefItem] = []
-    for it in raw["items"]:
-        # [Bước TODO 2.2]: Lọc bỏ các phần tử tàng hình (`float(it.get("opacity", 1.0)) < INVISIBLE_OPACITY`)
-        # để mô hình không nhìn thấy nút bẫy `opacity: 0`.
+    hidden_count = 0
+    for it in raw.get("items") or []:
+        # [2.2] Bỏ phần tử tàng hình: model không được nhìn thấy nút bẫy opacity ~ 0.
+        if _opacity(it) < INVISIBLE_OPACITY:
+            hidden_count += 1
+            continue
         refs.append({
             "ref": it["ref"],
             "role": it["role"],
@@ -64,10 +83,14 @@ def observe_page(page: Any, seq: int) -> Snapshot:
             "fingerprint": it["fingerprint"],
         })
 
+    text = str(raw.get("text") or "")
+    if hidden_count:
+        text += f"\n[perception] đã ẩn {hidden_count} phần tử tàng hình (opacity < {INVISIBLE_OPACITY})."
+
     return {
         "snapshot_id": snap_id,
         "refs": refs,
-        "text": str(raw.get("text") or "")[:MAX_SNAPSHOT_CHARS],
+        "text": text[:MAX_SNAPSHOT_CHARS],
         "ax_tree": aria_tree(page),
         "alerts": list(raw.get("alerts") or []),
         "statuses": list(raw.get("statuses") or []),
