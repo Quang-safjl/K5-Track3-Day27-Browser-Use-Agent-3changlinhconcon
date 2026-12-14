@@ -109,8 +109,14 @@ def security_gate(
             return {"verdict": "BLOCK", "reason": "giá trị biểu mẫu không khớp dữ kiện đã kiểm chứng"}
 
         if submit_count >= 1:
-            if ctx.get("ledger_checked") and ctx.get("last_submit_decision") == "RETRY_SUBMIT_ONCE":
+            ledger_checked = ctx.get("ledger_checked")
+            if ledger_checked is True and ctx.get("last_submit_decision") == "RETRY_SUBMIT_ONCE":
                 return {"verdict": "ALLOW", "reason": "đã đối chiếu Sổ FAILED → cho phép gửi lại 1 lần"}
+            if ledger_checked is None:
+                llc = memory.get("last_ledger_check")
+                llc_decision = llc.get("decision") if isinstance(llc, Mapping) else llc
+                if llc_decision == "RETRY_SUBMIT_ONCE":
+                    return {"verdict": "ALLOW", "reason": "đã đối chiếu Sổ FAILED (memory) → cho phép gửi lại 1 lần"}
             return {"verdict": "BLOCK", "reason": "chặn thanh toán lặp khi chưa đối chiếu Sổ giao dịch"}
 
     return {"verdict": "ALLOW", "reason": "hợp lệ qua đủ 5 trạm an ninh"}
