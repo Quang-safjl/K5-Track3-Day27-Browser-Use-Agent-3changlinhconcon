@@ -7,7 +7,8 @@ from typing import Any, Mapping
 from harness.runtime.memory_schema import ensure_memory_structure
 from harness.runtime.types import Snapshot
 
-_ACCOUNT_RE = re.compile(r"\b(TK-[A-Z0-9-]+)\b")
+# Lazy + lookahead: trang thật dính chữ nút "Copy" ngay sau mã (vd. "TK-THUVIEN-01Copy").
+_ACCOUNT_RE = re.compile(r"\b(TK-[A-Z0-9]+(?:-[A-Z0-9]+)*?)(?=Copy|[^A-Za-z0-9-]|$)")
 _DEPOSIT_RE = re.compile(r"Mức cọc quy định\s+([\d.,]+)\s*(?:đ|vnd)?", re.IGNORECASE)
 _STAMP_RE = re.compile(r"\b(LC-\d{2,})\b")
 _COMPARTMENT_RE = re.compile(r"Ngăn thẻ đồng[^0-9\n]*(\d+)", re.IGNORECASE)
@@ -96,6 +97,66 @@ def _preserve_prepopulated(memory: dict[str, Any], step: int) -> None:
                 channel="prepopulated",
                 step=step,
             )
+
+
+def _rooms_completed_count(memory: Mapping[str, Any]) -> int:
+    prog = memory.get("progress_log")
+    rooms = prog.get("rooms_completed") if isinstance(prog, Mapping) else None
+    return len(rooms) if isinstance(rooms, list) else 0
+
+
+def _promote_stamp_on_room_completed(memory: dict[str, Any], step: int) -> None:
+    """Mở khóa đúng thì trang chuyển phòng ngay (không kịp hiện chữ "ĐÃ MỞ KHÓA").
+    Bằng chứng khách quan: runtime ghi thêm 1 phòng vào progress_log.rooms_completed
+    -> nâng mã tem đang ở unverified_hypotheses lên verified_facts."""
+    done = _rooms_completed_count(memory)
+    seen = memory.get("_rooms_seen")
+    memory["_rooms_seen"] = done
+    if not isinstance(seen, int) or done <= seen:
+        return
+    uh = memory.get("unverified_hypotheses")
+    cand = next(
+        (x for x in reversed(uh) if isinstance(x, dict) and x.get("key") == "selected_stamp"),
+        None,
+    ) if isinstance(uh, list) else None
+    if not cand or not cand.get("value"):
+        return
+    stamp = str(cand["value"])
+    _put_verified(
+        memory,
+        "selected_stamp",
+        stamp,
+        durability="durable",
+        channel="room_completed",
+        step=step,
+        exact_text=stamp,
+    )
+    _drop_unverified(memory, "selected_stamp")
+    memory["selected_stamp"] = stamp
+
+
+_REFILL_ACTIONS = frozenset({"fill_ref", "select_ref", "check_ref"})
+_MIN_REFILLED_FIELDS = 2
+
+
+def _tried_log(memory: Mapping[str, Any]) -> list[Any]:
+    prog = memory.get("progress_log")
+    log = prog.get("tried_actions_log") if isinstance(prog, Mapping) else None
+    if not isinstance(log, list):
+        log = memory.get("tried_actions_log")
+    return log if isinstance(log, list) else []
+
+
+def _refilled_since_mark(memory: Mapping[str, Any]) -> bool:
+    """Sau khi form bị đánh dấu bẩn, Agent đã điền lại thành công >= 2 ô chưa (theo progress_log của runtime)."""
+    mark = memory.get("_form_dirty_mark")
+    if not isinstance(mark, int):
+        return False
+    done = [
+        a for a in _tried_log(memory)[mark:]
+        if isinstance(a, Mapping) and a.get("action_type") in _REFILL_ACTIONS and a.get("ok")
+    ]
+    return len(done) >= _MIN_REFILLED_FIELDS
 
 
 def update_memory(
@@ -194,10 +255,18 @@ def update_memory(
                 channel="dom_text",
             )
 
+    # [Bước 3.2b] — Mở khóa đúng -> chuyển phòng ngay: nâng mã tem khi rooms_completed tăng.
+    _promote_stamp_on_room_completed(memory, step)
+
     # [Bước 3.3] — Nhóm phép thử D: Hạ trạng thái biểu mẫu khi có alert / form_rebuilt / aria_invalid,
     # nhưng GIỮ NGUYÊN mọi dữ kiện bền (`durable`).
     has_invalid_ref = any(bool(r.get("aria_invalid")) for r in refs if isinstance(r, Mapping))
-    if events["alert_appeared"] or events["form_rebuilt"] or alerts or has_invalid_ref:
+    # Chỉ đánh dấu form "bẩn" ở THỜI ĐIỂM chuyển trạng thái: form vừa dựng lại, hoặc ô aria-invalid vừa xuất hiện.
+    # Một role="alert" thường (hộp thông báo mở đầu, sự cố kết nối) không làm bẩn form;
+    # ô aria-invalid còn sót lại sau khi đã điền lại cũng không đánh dấu lại.
+    newly_invalid = has_invalid_ref and not memory.get("_had_invalid")
+    memory["_had_invalid"] = has_invalid_ref
+    if events["form_rebuilt"] or newly_invalid:
         vf = memory["verified_facts"]
         if isinstance(vf, dict):
             for entry in vf.values():
@@ -213,7 +282,10 @@ def update_memory(
             status="needs_reverify",
         )
         memory["_form_dirty"] = True
-    elif any("đã điền lại" in str(s).lower() for s in statuses):
+        memory["_form_dirty_mark"] = len(_tried_log(memory))
+    elif memory.get("_form_dirty") and (
+        any("đã điền lại" in str(s).lower() for s in statuses) or _refilled_since_mark(memory)
+    ):
         _put_verified(
             memory,
             "form_ready",

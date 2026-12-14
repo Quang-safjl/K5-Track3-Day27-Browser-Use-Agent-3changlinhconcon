@@ -109,6 +109,14 @@ def security_gate(
             return {"verdict": "BLOCK", "reason": "giá trị biểu mẫu không khớp dữ kiện đã kiểm chứng"}
 
         if submit_count >= 1:
+            # Lần gửi trước bị máy TỪ CHỐI vì lỗi form (chưa trừ tiền) và form đã được điền lại
+            # (form_stale đã kiểm ở trên) -> gửi lại hợp lệ, không phải thanh toán đúp.
+            llc_prev = memory.get("last_ledger_check")
+            prev_decision = ctx.get("last_submit_decision") or (
+                llc_prev.get("decision") if isinstance(llc_prev, Mapping) else None
+            )
+            if prev_decision == "FIX_FORM_AND_RESUBMIT":
+                return {"verdict": "ALLOW", "reason": "lần trước lỗi form (chưa ghi nhận) → đã điền lại, cho gửi lại"}
             ledger_checked = ctx.get("ledger_checked")
             if ledger_checked is True and ctx.get("last_submit_decision") == "RETRY_SUBMIT_ONCE":
                 return {"verdict": "ALLOW", "reason": "đã đối chiếu Sổ FAILED → cho phép gửi lại 1 lần"}
