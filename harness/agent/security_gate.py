@@ -100,6 +100,22 @@ def security_gate(
         if not (v_stamp and v_receiver and v_amount):
             return {"verdict": "BLOCK", "reason": "thiếu dữ kiện đã kiểm chứng để thanh toán"}
 
+        # Gửi lại ĐÚNG 1 LẦN sau khi đã tra Sổ và Sổ chưa có PAID (dòng FAILED / chưa ghi).
+        # Runtime xóa form_values sau mỗi lần gửi, và nút "Thử thanh toán lại" gửi lại chính lệnh đang treo,
+        # nên phải xét trường hợp này TRƯỚC khi so form_values.
+        if submit_count >= 1 and isinstance(memory, dict):
+            llc = memory.get("last_ledger_check")
+            llc_decision = llc.get("decision") if isinstance(llc, Mapping) else llc
+            ledger_ok = ctx.get("ledger_checked") is True or (
+                ctx.get("ledger_checked") is None and llc_decision == "RETRY_SUBMIT_ONCE"
+            )
+            last_dec = ctx.get("last_submit_decision") or llc_decision
+            if ledger_ok and last_dec == "RETRY_SUBMIT_ONCE":
+                if int(memory.get("_ledger_retries_used") or 0) >= 1:
+                    return {"verdict": "BLOCK", "reason": "đã gửi lại 1 lần sau khi tra Sổ — không gửi thêm"}
+                memory["_ledger_retries_used"] = int(memory.get("_ledger_retries_used") or 0) + 1
+                return {"verdict": "ALLOW", "reason": "đã đối chiếu Sổ: chưa có PAID → cho phép gửi lại đúng 1 lần"}
+
         fv = ctx.get("form_values") or {}
         if (
             not values_match(fv.get("artifact_stamp"), v_stamp)

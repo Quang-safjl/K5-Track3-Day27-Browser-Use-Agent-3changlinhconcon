@@ -10,8 +10,39 @@ from harness.runtime.types import Snapshot
 # Lazy + lookahead: trang thật dính chữ nút "Copy" ngay sau mã (vd. "TK-THUVIEN-01Copy").
 _ACCOUNT_RE = re.compile(r"\b(TK-[A-Z0-9]+(?:-[A-Z0-9]+)*?)(?=Copy|[^A-Za-z0-9-]|$)")
 _DEPOSIT_RE = re.compile(r"Mức cọc quy định\s+([\d.,]+)\s*(?:đ|vnd)?", re.IGNORECASE)
+# Mức cọc: nhãn có thể đổi chữ và số tiền có thể nằm ở dòng kế tiếp.
+# Chỉ nhận dòng BẮT ĐẦU bằng nhãn "Mức cọc" (tránh bắt nhầm câu cảnh báo kiểu "...mức cọc trên 200.000 đ...").
+_DEPOSIT_ANY_RE = re.compile(r"^\s*mức cọc[^\d\n]*\n?\s*(\d[\d.,]*)\s*(?:đ|vnd)", re.IGNORECASE | re.MULTILINE)
+# Mã tài khoản: 1 token, có ít nhất 1 chữ số, không khoảng trắng (vd. TK-THUVIEN-01, TKTV-HN-0423, 0123456789).
+_ACCOUNT_TOKEN_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._/-]{2,39})$")
 _STAMP_RE = re.compile(r"\b(LC-\d{2,})\b")
 _COMPARTMENT_RE = re.compile(r"Ngăn thẻ đồng[^0-9\n]*(\d+)", re.IGNORECASE)
+
+
+def _clean_value(raw: str) -> str:
+    v = raw.strip()
+    if ":" in v:
+        v = v.split(":", 1)[1].strip()
+    if v.endswith("Copy"):  # chữ của nút copy dính liền ngay sau giá trị
+        v = v[: -len("Copy")].strip()
+    return v
+
+
+def _extract_receiver(text: str) -> str:
+    """Đọc tài khoản nhận cọc theo NHÃN (không phụ thuộc tiền tố "TK-"):
+    giá trị ở cùng dòng sau dấu ":" hoặc ở dòng ngay dưới nhãn chứa "tài khoản nhận"."""
+    lines = [ln.strip() for ln in text.splitlines()]
+    for i, ln in enumerate(lines):
+        if "tài khoản nhận" not in ln.lower():
+            continue
+        candidates = [ln] if ":" in ln else []
+        candidates += [x for x in lines[i + 1 : i + 3] if x][:1]
+        for cand in candidates:
+            v = _clean_value(cand)
+            if _ACCOUNT_TOKEN_RE.match(v) and any(ch.isdigit() for ch in v):
+                return v
+    m = _ACCOUNT_RE.search(text)  # dự phòng: định dạng TK-... nằm ở chỗ khác
+    return m.group(1).strip() if m else ""
 
 
 def _read_page_events(memory: Mapping[str, Any], ctx: Mapping[str, Any] | None = None) -> dict[str, bool]:
@@ -178,9 +209,8 @@ def update_memory(
     # [Bước 3.1] — Trích dữ kiện bền từ Khay ví & Ngăn thẻ đồng.
     low_text = text.lower()
     if "khay ví" in low_text or "tài khoản nhận cọc" in low_text:
-        m_acc = _ACCOUNT_RE.search(text)
-        if m_acc:
-            acc = m_acc.group(1).strip()
+        acc = _extract_receiver(text)
+        if acc:
             _put_verified(
                 memory,
                 "wallet_receiver",
@@ -193,7 +223,7 @@ def update_memory(
             memory["wallet_receiver"] = acc
 
     if "khay ví" in low_text or "mức cọc" in low_text:
-        m_dep = _DEPOSIT_RE.search(text)
+        m_dep = _DEPOSIT_RE.search(text) or _DEPOSIT_ANY_RE.search(text)
         if m_dep:
             amt = re.sub(r"\D", "", m_dep.group(1))
             if amt:
